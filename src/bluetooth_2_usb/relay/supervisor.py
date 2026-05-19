@@ -6,7 +6,9 @@ from asyncio import TaskGroup
 from dataclasses import dataclass
 from enum import Enum, auto
 
+from ..evdev import ecodes
 from ..evdev.types import InputDevice
+from ..gadgets.layout import HID_FUNC_INDEX_KEYBOARD
 from ..gadgets.manager import HidGadgets
 from ..inputs.filter import DeviceFilter
 from ..inputs.inventory import (
@@ -19,6 +21,7 @@ from ..logging import get_logger
 from ..runtime.events import DeviceAdded, DeviceRemoved, RuntimeEvent, ShutdownRequested, UdcState, UdcStateChanged
 from .gate import RelayGate
 from .input import InputRelay
+from .led import LedRelay
 from .shortcut import ShortcutToggler
 
 logger = get_logger(__name__)
@@ -61,6 +64,7 @@ class RelaySupervisor:
         skip_name_prefixes: list[str] | None = None,
         grab: bool = False,
         shortcut_toggler: ShortcutToggler | None = None,
+        led_forward: bool = True,
     ) -> None:
         """
         :param hid_gadgets: Provides the USB HID gadget devices
@@ -71,6 +75,7 @@ class RelaySupervisor:
         :param skip_name_prefixes: A list of device.name prefixes to skip if auto_relay is True
         :param grab: If True, the relay tries to grab exclusive access to each device
         :param shortcut_toggler: ShortcutToggler to allow toggling relaying globally
+        :param led_forward: If True, forward host LED state to Bluetooth keyboards
         """
         self._hid_gadgets = hid_gadgets
         self._relay_gate = relay_gate
@@ -89,11 +94,14 @@ class RelaySupervisor:
             )
 
         self._grab = grab
+        self._led_forward = led_forward
 
         self._state = _SupervisorState.NEW
 
         self._active_relays: dict[str, _ActiveRelay] = {}
         self._hotplug_probe_tasks: dict[str, asyncio.Task[None]] = {}
+        self._led_relay: LedRelay | None = None
+        self._led_task: asyncio.Task[None] | None = None
 
     def _shutdown_requested(self) -> bool:
         return self._state in (_SupervisorState.STOPPING, _SupervisorState.STOPPED)
@@ -127,6 +135,7 @@ class RelaySupervisor:
             raise
         finally:
             try:
+                self._cancel_led_task()
                 self._cancel_all_pending_hotplug_probes()
                 for device_path, active_relay in list(self._active_relays.items()):
                     self._relay_task_done(device_path, active_relay.task)
@@ -142,6 +151,11 @@ class RelaySupervisor:
 
         if not self._shutdown_requested():
             self._state = _SupervisorState.RUNNING
+
+        if self._led_forward:
+            gadget_path = f"/dev/hidg{HID_FUNC_INDEX_KEYBOARD}"
+            self._led_relay = LedRelay(gadget_path, self._relay_gate)
+            self._led_task = self._task_group.create_task(self._led_relay.run(), name="led relay")
 
         for device in initial_devices:
             if self._shutdown_requested():
@@ -189,6 +203,8 @@ class RelaySupervisor:
         self._relay_gate.set_host_configured(False)
         if was_configured:
             await self._hid_gadgets.release_all()
+
+        self._cancel_led_task()
 
         for device_path in list(self._active_relays):
             self._cancel_active_relay(device_path)
@@ -292,6 +308,8 @@ class RelaySupervisor:
             return
         self._active_relays[device.path] = _ActiveRelay(device=device, task=task)
         task.add_done_callback(lambda done_task, path=device.path: self._relay_task_done(path, done_task))
+        if self._led_relay is not None and self._device_supports_led(device):
+            self._led_relay.add_device(device)
         logger.debug("Created task for %s.", device)
 
     def _cancel_active_relay(self, device_path: str) -> None:
@@ -317,6 +335,8 @@ class RelaySupervisor:
             return
 
         self._active_relays.pop(device_path, None)
+        if self._led_relay is not None:
+            self._led_relay.remove_device(active_relay.device)
         try:
             active_relay.device.close()
         except Exception:
@@ -346,6 +366,17 @@ class RelaySupervisor:
         except Exception:
             logger.exception("Unhandled exception in relay for %s.", device)
             raise
+
+    def _cancel_led_task(self) -> None:
+        if self._led_task is not None and not self._led_task.done():
+            self._led_task.cancel()
+
+    @staticmethod
+    def _device_supports_led(device: InputDevice) -> bool:
+        try:
+            return ecodes.EV_LED in device.capabilities(verbose=False)
+        except OSError:
+            return False
 
     def _device_matches_relay_filters(self, device: InputDevice) -> bool:
         """

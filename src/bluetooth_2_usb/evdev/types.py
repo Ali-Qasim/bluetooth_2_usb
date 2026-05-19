@@ -19,6 +19,12 @@ except ModuleNotFoundError:
                 yield event
             return
 
+        def capabilities(self, verbose: bool = False) -> dict:
+            return {}
+
+        def write(self, etype: int, code: int, value: int) -> None:
+            return None
+
         def close(self) -> None:
             return None
 

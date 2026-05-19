@@ -73,6 +73,7 @@ class Runtime:
             auto_relay=self._config.auto,
             grab=self._config.grab,
             shortcut_toggler=shortcut_toggler,
+            led_forward=self._config.led_forward,
         )
 
     def _build_shortcut_toggler(self, relay_gate: RelayGate) -> ShortcutToggler | None:

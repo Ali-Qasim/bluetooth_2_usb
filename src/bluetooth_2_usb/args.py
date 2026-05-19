@@ -134,6 +134,16 @@ class CustomArgumentParser(argparse.ArgumentParser):
             help="Output format for --list and --validate-env. Default: text",
         )
         self.add_argument(
+            "--no-led-forward",
+            action="store_true",
+            default=False,
+            help=(
+                "Disable forwarding host keyboard LED state (Caps Lock, Num Lock, Scroll Lock)\n"
+                + "to Bluetooth input devices.\n"
+                + "Default: LED forwarding is enabled"
+            ),
+        )
+        self.add_argument(
             "--help", "-h", action="help", default=argparse.SUPPRESS, help="Show this help message and exit."
         )
 
@@ -155,6 +165,7 @@ class Arguments:
     version: bool
     validate_env: bool
     output: str
+    no_led_forward: bool
 
     def __str__(self) -> str:
         return ", ".join(f"{field.name}={getattr(self, field.name)}" for field in fields(self))
@@ -186,4 +197,5 @@ def parse_args(argv: list[str] | None = None) -> Arguments:
         version=args.version,
         validate_env=args.validate_env,
         output=args.output,
+        no_led_forward=args.no_led_forward,
     )
