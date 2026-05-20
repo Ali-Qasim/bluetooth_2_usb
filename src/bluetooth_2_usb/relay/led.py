@@ -17,6 +17,8 @@ LED_BIT_TO_EVDEV = {
     0x04: ecodes.LED_SCROLLL,
 }
 
+REOPEN_DELAY_SEC = 1.0
+
 
 class LedRelay:
     """Forward host keyboard LED state to Bluetooth input devices.
@@ -33,6 +35,7 @@ class LedRelay:
         self._fd: int | None = None
         self._devices: dict[str, InputDevice] = {}
         self._last_led_byte: int = 0
+        self._reopen = asyncio.Event()
 
     def add_device(self, device: InputDevice) -> None:
         self._devices[device.path] = device
@@ -45,6 +48,30 @@ class LedRelay:
         logger.debug("LED relay: removed %s (total %s)", device.path, len(self._devices))
 
     async def run(self) -> None:
+        self._relay_gate.add_listener(self._handle_gate_change)
+        try:
+            while True:
+                try:
+                    await self._open_and_read()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("LED relay read loop failed")
+                logger.debug("LED relay: waiting before reopening %s", self._gadget_path)
+                self._reopen.clear()
+                try:
+                    await asyncio.wait_for(self._reopen.wait(), timeout=REOPEN_DELAY_SEC)
+                except TimeoutError:
+                    pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("LED relay failed")
+        finally:
+            self._relay_gate.remove_listener(self._handle_gate_change)
+            logger.debug("LED relay stopped")
+
+    async def _open_and_read(self) -> None:
         try:
             self._fd = os.open(self._gadget_path, os.O_RDWR | os.O_NONBLOCK)
         except OSError as exc:
@@ -52,7 +79,6 @@ class LedRelay:
             return
 
         logger.info("LED relay started on %s", self._gadget_path)
-        self._relay_gate.add_listener(self._handle_gate_change)
         try:
             loop = asyncio.get_running_loop()
             readable = asyncio.Event()
@@ -61,37 +87,35 @@ class LedRelay:
                 while True:
                     await readable.wait()
                     readable.clear()
-                    self._drain_and_forward()
+                    if not self._drain_and_forward():
+                        return
             finally:
                 loop.remove_reader(self._fd)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("LED relay failed")
         finally:
-            self._relay_gate.remove_listener(self._handle_gate_change)
             os.close(self._fd)
             self._fd = None
-            logger.debug("LED relay stopped")
 
     def _handle_gate_change(self, active: bool) -> None:
-        if active and self._last_led_byte != 0:
-            for device in list(self._devices.values()):
-                self._write_led_state(device, self._last_led_byte)
+        if active:
+            self._reopen.set()
+            if self._last_led_byte != 0:
+                for device in list(self._devices.values()):
+                    self._write_led_state(device, self._last_led_byte)
 
-    def _drain_and_forward(self) -> None:
+    def _drain_and_forward(self) -> bool:
+        """Drain available bytes. Returns False if fd should be reopened."""
         while True:
             try:
                 data = os.read(self._fd, 1)
             except BlockingIOError:
-                return
+                return True
             except OSError as exc:
                 if exc.errno in (errno.ENODEV, errno.EBADF):
-                    logger.debug("LED relay: gadget read failed (%s), will retry on next poll", exc)
-                    return
+                    logger.debug("LED relay: gadget read failed (%s), reopening", exc)
+                    return False
                 raise
             if not data:
-                return
+                return True
 
             led_byte = data[0]
             if led_byte == self._last_led_byte:

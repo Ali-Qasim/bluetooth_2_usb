@@ -1,3 +1,4 @@
+import errno
 import unittest
 from unittest.mock import Mock, patch
 
@@ -119,7 +120,8 @@ class LedRelayDrainTest(unittest.TestCase):
     def test_drain_forwards_new_state(self, mock_read: Mock) -> None:
         mock_read.side_effect = [bytes([0x02]), BlockingIOError]
         self.relay._fd = 99
-        self.relay._drain_and_forward()
+        result = self.relay._drain_and_forward()
+        self.assertTrue(result)
         ev_led_writes = [w for w in self.dev.writes if w[0] == ecodes.EV_LED]
         self.assertEqual(len(ev_led_writes), 3)
         self.assertEqual(self.relay._last_led_byte, 0x02)
@@ -130,7 +132,8 @@ class LedRelayDrainTest(unittest.TestCase):
         mock_read.side_effect = [bytes([0x02]), BlockingIOError]
         self.relay._fd = 99
         self.dev.writes.clear()
-        self.relay._drain_and_forward()
+        result = self.relay._drain_and_forward()
+        self.assertTrue(result)
         self.assertEqual(len(self.dev.writes), 0)
 
     @patch("os.read")
@@ -138,7 +141,8 @@ class LedRelayDrainTest(unittest.TestCase):
         self.gate.set_host_configured(False)
         mock_read.side_effect = [bytes([0x02]), BlockingIOError]
         self.relay._fd = 99
-        self.relay._drain_and_forward()
+        result = self.relay._drain_and_forward()
+        self.assertTrue(result)
         self.assertEqual(self.relay._last_led_byte, 0x02)
         self.assertEqual(len(self.dev.writes), 0)
 
@@ -146,8 +150,16 @@ class LedRelayDrainTest(unittest.TestCase):
     def test_drain_multiple_reads(self, mock_read: Mock) -> None:
         mock_read.side_effect = [bytes([0x01]), bytes([0x03]), BlockingIOError]
         self.relay._fd = 99
-        self.relay._drain_and_forward()
+        result = self.relay._drain_and_forward()
+        self.assertTrue(result)
         self.assertEqual(self.relay._last_led_byte, 0x03)
+
+    @patch("os.read")
+    def test_drain_returns_false_on_enodev(self, mock_read: Mock) -> None:
+        mock_read.side_effect = OSError(errno.ENODEV, "No such device")
+        self.relay._fd = 99
+        result = self.relay._drain_and_forward()
+        self.assertFalse(result)
 
 
 class LedRelayGateChangeTest(unittest.TestCase):
