@@ -31,17 +31,17 @@ class LedRelay:
         self._gadget_path = gadget_path
         self._relay_gate = relay_gate
         self._fd: int | None = None
-        self._devices: set[InputDevice] = set()
+        self._devices: dict[str, InputDevice] = {}
         self._last_led_byte: int = 0
 
     def add_device(self, device: InputDevice) -> None:
-        self._devices.add(device)
+        self._devices[device.path] = device
         logger.debug("LED relay: added %s (total %s)", device.path, len(self._devices))
         if self._last_led_byte != 0:
             self._write_led_state(device, self._last_led_byte)
 
     def remove_device(self, device: InputDevice) -> None:
-        self._devices.discard(device)
+        self._devices.pop(device.path, None)
         logger.debug("LED relay: removed %s (total %s)", device.path, len(self._devices))
 
     async def run(self) -> None:
@@ -76,7 +76,7 @@ class LedRelay:
 
     def _handle_gate_change(self, active: bool) -> None:
         if active and self._last_led_byte != 0:
-            for device in set(self._devices):
+            for device in list(self._devices.values()):
                 self._write_led_state(device, self._last_led_byte)
 
     def _drain_and_forward(self) -> None:
@@ -101,7 +101,7 @@ class LedRelay:
 
             if not self._relay_gate.active:
                 continue
-            for device in set(self._devices):
+            for device in list(self._devices.values()):
                 self._write_led_state(device, led_byte)
 
     @staticmethod

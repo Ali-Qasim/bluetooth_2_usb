@@ -40,13 +40,13 @@ class LedRelayDeviceTrackingTest(unittest.TestCase):
     def test_add_device(self) -> None:
         dev = _FakeDevice()
         self.relay.add_device(dev)
-        self.assertIn(dev, self.relay._devices)
+        self.assertIn(dev.path, self.relay._devices)
 
     def test_remove_device(self) -> None:
         dev = _FakeDevice()
         self.relay.add_device(dev)
         self.relay.remove_device(dev)
-        self.assertNotIn(dev, self.relay._devices)
+        self.assertNotIn(dev.path, self.relay._devices)
 
     def test_remove_absent_device_no_error(self) -> None:
         dev = _FakeDevice()
